@@ -595,8 +595,32 @@ fn backbuffer_budget(
         // at the size the UI is laid out at, only once the block patched
         // above has room for it (`ui` is in that budget), and only for a
         // scaled UI, whose stubs hold the pause map to that size.
-        ui.filter(|&size| ready && size != (w, h) && larp_ultrawide::map_plane(size))
+        map_plane_to_ask(ui, (w, h), ready, larp_ultrawide::map_plane).unwrap_or_else(|(ui_w, ui_h)| {
+            tracing::warn!(
+                "hook: LARP_UW_MAP=plane: the {ui_w}x{ui_h} pause map plane could not be asked for, as the back-buffer \
+                 budget was not patched to have room for it; the pause map's markers may be misplaced, unset \
+                 LARP_UW_MAP"
+            );
+            None
+        })
     });
+}
+
+/// The UI plane to ask the title for, for a UI laid out at `ui` (none: not a
+/// scaled one) on an `output`, where `wanted` (LARP_UW_MAP=plane) says so.
+/// `Err` with its size when it is wanted but the back-buffer block has no
+/// room for it (not `ready`): the pause map stubs take it as there all the
+/// same, since they go by the switch alone.
+fn map_plane_to_ask(
+    ui: Option<(u32, u32)>,
+    output: (u32, u32),
+    ready: bool,
+    wanted: impl Fn((u32, u32)) -> bool,
+) -> Result<Option<(u32, u32)>, (u32, u32)> {
+    match ui.filter(|&size| size != output && wanted(size)) {
+        Some(size) if !ready => Err(size),
+        plane => Ok(plane),
+    }
 }
 
 /// Even a listed mode can be superseded by the Ultrawide toggle.
@@ -3223,7 +3247,7 @@ mod range_allocator_tests {
 
 #[cfg(test)]
 mod backbuffer_budget_tests {
-    use super::{backbuffer_budget_for, backbuffer_target, budget_now};
+    use super::{backbuffer_budget_for, backbuffer_target, budget_now, map_plane_to_ask};
     use crate::mods::UltrawideTarget;
 
     #[test]
@@ -3238,6 +3262,20 @@ mod backbuffer_budget_tests {
         assert_eq!(budget_now(None, false), None);
         assert_eq!(budget_now(Some((1920, 1080)), true), None);
         assert_eq!(budget_now(Some((3840, 2160)), true), None);
+    }
+
+    #[test]
+    fn a_map_plane_without_room_for_it_is_told_of() {
+        let (ui, output) = ((5160, 2160), (3440, 1440));
+        assert_eq!(map_plane_to_ask(Some(ui), output, true, |_| true), Ok(Some(ui)));
+        // Wanted, and no budget for it: the one case that is said.
+        assert_eq!(map_plane_to_ask(Some(ui), output, false, |_| true), Err(ui));
+        for ready in [false, true] {
+            // The switch off, a UI that is not scaled, or one of the output's size: no plane, nothing to say.
+            assert_eq!(map_plane_to_ask(Some(ui), output, ready, |_| false), Ok(None));
+            assert_eq!(map_plane_to_ask(None, output, ready, |_| true), Ok(None));
+            assert_eq!(map_plane_to_ask(Some(output), output, ready, |_| true), Ok(None));
+        }
     }
 
     #[test]
