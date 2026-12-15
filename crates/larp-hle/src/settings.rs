@@ -275,6 +275,8 @@ fn env(s: &Setting) -> Option<(String, f64)> {
                 _ => None,
             }
         }
+        // On or off, as the pacer reads the variable itself where there are no settings.
+        Target::FramePacing => larp_gpu::framepace::parse(&text).map(|on| f64::from(u8::from(on))),
         Target::DisplayMode => match text.trim().to_ascii_lowercase().as_str() {
             "windowed" | "window" | "0" => Some(0.0),
             "borderless" | "borderless-fullscreen" | "borderless_fullscreen" | "fullscreen" | "exclusive" | "1" => {
@@ -321,6 +323,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::NeuralRendering => larp_gpu::dlss::nr::ask(value.map(|v| v != 0.0)),
         Target::NeuralRenderingScale => larp_gpu::dlss::nr::ask_scale(value),
         Target::FrameGenerator => larp_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
+        Target::FramePacing => larp_gpu::framepace::ask(value.is_some_and(|v| v >= 0.5)),
         Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
         Target::FirstPersonFov => FIRST_PERSON_FOV.store(value.unwrap_or(0.0) as u8, Ordering::Relaxed),
@@ -363,6 +366,7 @@ fn ours_status(target: Target) -> String {
         Target::RayReconstruction => larp_gpu::rr::status(),
         Target::NeuralRendering | Target::NeuralRenderingScale => larp_gpu::dlss::nr::status(),
         Target::FrameGenerator => larp_gpu::dlssfg::status(),
+        Target::FramePacing => larp_gpu::framepace::status(),
         Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
         Target::DisplayMode => larp_gpu::display_mode_status(),
         Target::Hdr => larp_gpu::hdr::status(),
@@ -778,6 +782,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::NeuralRenderingScale
             | Target::FrameGeneration
             | Target::FrameGenerator
+            | Target::FramePacing
             | Target::TextureDetail
             | Target::FirstPerson
             | Target::FirstPersonFov
@@ -820,6 +825,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::NeuralRenderingScale
             | Target::FrameGeneration
             | Target::FrameGenerator
+            | Target::FramePacing
             | Target::TextureDetail
             | Target::FirstPerson
             | Target::FirstPersonFov
@@ -1405,6 +1411,113 @@ mod tests {
         }
         press(TOGGLE);
         assert_eq!(first_person_fov(), Some(91.0));
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn frame_pacing_loads_changes_live_from_the_menu_and_respects_the_environment() {
+        use larp_gpu::framepace::asked;
+        use std::fs;
+
+        // Isolate the menu state, the pacer and the environment from concurrent settings tests.
+        const CHILD: &str = "LARP_TEST_FRAME_PACING";
+        let Ok(case) = std::env::var(CHILD) else {
+            for (case, variable) in [("file", None), ("unknown", None), ("bad", Some("fast")), ("fixed", Some("On"))] {
+                let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+                child.args(["--exact", std::thread::current().name().unwrap(), "--nocapture"]).env(CHILD, case);
+                match variable {
+                    Some(value) => child.env("LARP_FRAME_PACING", value),
+                    None => child.env_remove("LARP_FRAME_PACING"),
+                };
+                let output = child.output().unwrap();
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                assert!(
+                    output.status.success() && stdout.contains("1 passed;"),
+                    "{case}: {stdout}{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            return;
+        };
+
+        let def = SETTINGS.iter().find(|s| s.target == Target::FramePacing).unwrap();
+        assert_eq!(def.key, "frame_pacing");
+        assert_eq!(parse(def, "default"), Some(None));
+        assert_eq!(parse(def, "off"), Some(Some(0)));
+        assert_eq!(parse(def, "On"), Some(Some(1)));
+        for text in ["smooth", "even", "60", ""] {
+            assert_eq!(parse(def, text), None, "{text}");
+        }
+
+        let path = std::env::temp_dir().join(format!("larp-pacing-{case}-{}.ini", std::process::id()));
+        let press = |action| {
+            assert!(input(action, true));
+            input(0, false);
+        };
+        let to_row = || {
+            let row = SETTINGS.iter()
+                .filter(|s| s.page == larp_game::settings::Page::Picture && !s.at_launch() && !s.ini_only())
+                .position(|s| s.target == Target::FramePacing)
+                .unwrap();
+            press(TOGGLE);
+            for _ in 0..row {
+                press(DOWN);
+            }
+        };
+        match case.as_str() {
+            "file" => {
+                let text = "[picture]\nframe_pacing = on\nreflex = on\n";
+                fs::write(&path, text).unwrap();
+                load(path.clone());
+                assert!(asked());
+                to_row();
+                // On -> off -> default (off) -> on, each at once and each saved.
+                for (saved, on) in [("off", false), ("default", false), ("on", true)] {
+                    press(CONFIRM);
+                    press(LEFT);
+                    press(CONFIRM);
+                    assert_eq!(asked(), on, "{saved}");
+                    assert_eq!(fs::read_to_string(&path).unwrap(), text.replace("frame_pacing = on", &format!("frame_pacing = {saved}")));
+                    assert!(!QUEUED.load(Ordering::Acquire));
+                }
+                press(TOGGLE);
+            }
+            "unknown" => {
+                // Not a value of the row: the row is at its default, off, and the file is left as it is.
+                let text = "[picture]\nframe_pacing = smooth\n";
+                fs::write(&path, text).unwrap();
+                load(path.clone());
+                assert!(!asked());
+                assert_eq!(fs::read_to_string(&path).unwrap(), text);
+            }
+            "bad" => {
+                // A variable that is neither on nor off is not used: the file's value stands and can be changed.
+                fs::write(&path, "[picture]\nframe_pacing = on\n").unwrap();
+                load(path.clone());
+                assert!(asked());
+                to_row();
+                press(CONFIRM);
+                press(LEFT);
+                press(CONFIRM);
+                assert!(!asked());
+                assert_eq!(fs::read_to_string(&path).unwrap(), "[picture]\nframe_pacing = off\n");
+                press(TOGGLE);
+            }
+            _ => {
+                // The variable wins over the file, and the menu does not change the row.
+                let text = "[picture]\nframe_pacing = off\n";
+                fs::write(&path, text).unwrap();
+                load(path.clone());
+                assert!(asked());
+                to_row();
+                press(CONFIRM);
+                press(RIGHT);
+                press(CONFIRM);
+                assert!(asked());
+                assert_eq!(fs::read_to_string(&path).unwrap(), text);
+                press(TOGGLE);
+            }
+        }
         fs::remove_file(path).unwrap();
     }
 

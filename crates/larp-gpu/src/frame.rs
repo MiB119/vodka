@@ -269,6 +269,16 @@ pub(crate) extern "system" fn wait(
         tick -= 1;
         wait = Duration::ZERO;
     }
+    // The frame pacer (the `frame_pacing` row or `LARP_FRAME_PACING`, `crate::framepace`; off by default): the
+    // blocking wait before a present is held to an interval of the layer's that follows what the scene keeps,
+    // where that is longer than the title's own (a frame takes more than one tick, so the wait above ends at
+    // once and the presents come as the title's threads happen to hand them on). The frame goes one interval
+    // after the last one went, or at once when it is later than that; never sooner to catch up. The tick it
+    // ends on is counted as before. Asked at every wait: the row changes while the title runs.
+    let paced = !poll && !origin && crate::framepace::asked();
+    if paced && let Some(held) = crate::framepace::arrived(Instant::now(), clock_interval()) {
+        wait = held;
+    }
     #[cfg(feature = "replay")]
     let wait = diagnostic_wait(unpaced(), !poll, wait);
     let wait_us = wait.min(limit).as_micros() as u64;
@@ -282,6 +292,9 @@ pub(crate) extern "system" fn wait(
         last(kind).fetch_max(tick, Ordering::Relaxed);
         S_OK
     };
+    if paced {
+        crate::framepace::released(Instant::now());
+    }
     #[cfg(feature = "diagnostics")]
     {
         use crate::copystat::{C, add};

@@ -60,6 +60,8 @@ pub enum Target {
     FrameGeneration,
     /// What generates them (`larp_gpu::dlssfg`): 1 DLSS, 2 FSR.
     FrameGenerator,
+    /// The frame pacer (`larp_gpu::framepace`): 0 off, 1 on.
+    FramePacing,
     /// The levels below the title's choice every streamed texture is asked
     /// for (`larp_gpu::cardmem` `ask_texture_drop`): 0 to 2.
     TextureDetail,
@@ -111,6 +113,7 @@ impl Target {
             Target::FrameWarpReach => Some("1.9"),
             Target::FrameGeneration => Some("off"),
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
+            Target::FramePacing => Some("off"),
             Target::TextureDetail => Some("full"),
             Target::FirstPerson => Some("off"),
             Target::FirstPersonFov => Some("game"),
@@ -139,6 +142,7 @@ impl Target {
             | Target::NeuralRenderingScale
             | Target::FrameGeneration
             | Target::FrameGenerator
+            | Target::FramePacing
             | Target::TextureDetail
             | Target::FirstPerson
             | Target::FirstPersonFov
@@ -567,6 +571,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("dlss", 1.0), c("fsr", 2.0), c("xess", 3.0)],
         when: When::Now,
         env: Some("LARP_FRAME_GENERATOR"),
+    },
+    Setting {
+        key: "frame_pacing",
+        page: Page::Picture,
+        label: "Frame pacing",
+        about: "Small FPS and latency sacrifice for smoother FPS without a framerate cap.",
+        target: Target::FramePacing,
+        choices: SWITCH,
+        when: When::Now,
+        env: Some("LARP_FRAME_PACING"),
     },
     Setting {
         key: "reflex",
@@ -1053,6 +1067,23 @@ mod tests {
             assert_eq!(choice.text.parse::<f64>().unwrap(), choice.value);
         }
         assert!(SETTINGS.iter().all(|s| !s.ini_only()));
+    }
+
+    #[test]
+    fn frame_pacing_is_a_live_switch_after_the_frame_generation_rows_and_off_by_default() {
+        let at = SETTINGS.iter().position(|s| s.key == "frame_pacing").unwrap();
+        let def = &SETTINGS[at];
+        assert_eq!(SETTINGS[at - 1].key, "frame_generator");
+        assert_eq!(SETTINGS[at + 1].key, "reflex");
+        assert_eq!(def.page, Page::Picture);
+        assert_eq!(def.target, Target::FramePacing);
+        assert_eq!(def.target.layer_default(), Some("off"));
+        assert!(!def.target.in_block() && !def.at_launch() && !def.ini_only());
+        assert_eq!(def.when, When::Now);
+        assert_eq!(def.env, Some("LARP_FRAME_PACING"));
+        assert!(def.label.len() < 32 && lines(def.about, 74) <= 2, "{}", def.about);
+        assert_eq!(def.about, "Small FPS and latency sacrifice for smoother FPS without a framerate cap.");
+        assert_eq!(def.choices, SWITCH);
     }
 
     #[test]

@@ -95,6 +95,8 @@ On either profile, DLSS at 1920×1080 uses 1920×1080 for DLAA, 1280×720 for Qu
 
 Choose **Performance overlay size** in **Graphics** or **F10 → Picture** to resize the F9 panel from 75% to 200%. The panel shrinks to fit smaller windows. The default is 100%. An explicit `LARP_PANEL_SCALE` value such as `125%` overrides the saved size.
 
+**Frame pacing** (off by default) — Turn on **Frame pacing** in **F10 → Picture**, or set `frame_pacing = on` in `settings.ini`, to hold the game's frames to one steady interval where the game cannot keep the interval it asks for, for example about 31 ms a frame against a 16.7 ms target. This trades a little frame rate and some added delay before each frame is shown for much more even frame times. The interval follows the scene: it steps up within about a second when the scene gets heavier, and comes back down within a few seconds when it gets lighter. It stands down in menus and wherever the game keeps its own interval. The change applies at once. An explicit `LARP_FRAME_PACING=on` or `off` overrides the saved value.
+
 **XeSS frame generation** — Install **Intel XeSS** under **Runtimes**, set **Frame generation** to **2x**, then select **XeSS** as the **Frame generator** on NVIDIA or AMD. Restart the game. You can keep DLSS as your upscaler. This selects Intel’s swap chain and skips MFG Unlocker. It does not load a separate XeSS engine from an external SM86 pack.
 
 FSR is also available for both upscaler and frame generator (`frame_generator = fsr`, `frame_generation = 2x`). The benchmark figures below count native rendered frames with frame generation disabled.
