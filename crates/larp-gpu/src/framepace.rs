@@ -31,16 +31,27 @@
 //!   title's wait is not pacing them: hold, at the mean time and a spread over it ([`engage`]).
 //! - Holding: a frame goes one interval after the last one went, or at once when it comes later than that,
 //!   and the next interval counts from then: no credit ([`due`]).
-//!   Up: two late frames in ten, by the margin, or to what the chain keeps where half of them are late
+//!   Up: three late frames in twenty, by the margin, or to what the chain keeps where half of them are late
 //!   ([`rise`]); six frames in a row after their usual time that the chain made clearly slower than the
-//!   interval, toward what it made them in, a twentieth at most. One late frame, or a hitch, changes nothing.
-//!   Down, with every frame while none of the last ten was late ([`fall`]), by how many of the last 24
-//!   came after their usual time: two or fewer, a hundredth (45 ms to 25 in two seconds of frames; less for
-//!   some seconds after a rise, longer each time the chain fell behind about where it last did); five or fewer,
-//!   an eighth of that; more, a little, which late frames then stop. A usual time a quarter shorter than at
-//!   the last rise is another scene, and the fast fall is free again at once.
+//!   interval, toward what it made them in, three hundredths at most. One or two late frames, or a hitch, change
+//!   nothing, and a lone frame later than the rest by far ([`SPIKE_MILLI`]) is not counted late at all.
+//!   Down, with every frame while no more than two of the last twenty were late ([`fall`]), by how many of
+//!   the last 24 came after their usual time: two or fewer, a hundredth (45 ms to 25 in two seconds of frames;
+//!   less for a second or more after a rise, longer each time the chain fell behind about where it last did);
+//!   five or fewer, an eighth of that; more, a little; the last two quicker the longer no frame was late
+//!   ([`even_quickened`]). More late frames stop it. A usual time a quarter shorter than at the last rise is
+//!   another scene, and the fast fall is free again at once.
 //! - Frames that come to the wait in under half their usual time (a menu or the map over the world): let go
 //!   at once ([`let_go`]), and measured again unheld.
+//!
+//! How near to what the chain keeps: the nearer, the higher the frame rate and the more frames late, and no rule
+//! is free of that (simulated, one fixed interval does no better in a steady scene). These put up with about one
+//! frame in ten late. Measured in the title, the view swept about quickly, some twenty turns of 16 s of each:
+//! - unheld: 29.9 ms a frame, the times between presents changing by 26.1 ms from one to the next (95th
+//!   percentile);
+//! - held by stricter rules (two late frames in ten raised the interval, and it fell only with none late): 4.7 %
+//!   more time a frame, changing by 4.0 ms;
+//! - held by these: 1.8 % more, changing by 6.1 ms, 10.6 frames in 100 late.
 //!
 //! What this takes for granted: a chain with slack has its frames ready, so they come at their usual time, and
 //! one near its interval shows it in frames that come after it before it shows it in late ones; frames that
@@ -123,7 +134,7 @@ pub fn status() -> String {
 
 /// How far over the unpaced frames' mean time the interval starts, in percent: the slack the title's threads
 /// are first given. The interval then falls to what they need.
-const SPREAD_PERCENT: u32 = 8;
+const SPREAD_PERCENT: u32 = 3;
 /// How far the interval steps up when frames come late, in tenths of a percent: about what it stays
 /// over the shortest interval the scene keeps.
 const MARGIN_MILLI: u32 = 20;
@@ -135,14 +146,24 @@ const QUICK_FRAMES: usize = 12;
 /// frames between looks at starting to hold.
 const NATURAL: usize = 90;
 const GAPS: usize = 30;
-const RECENT: usize = 10;
+const RECENT: usize = 20;
 const LOOK: u32 = 15;
-/// Late frames among the last [`RECENT`] that raise the interval: one is a hitch, two are the scene.
-const LATES: usize = 2;
+/// Late frames among the last [`RECENT`] that raise the interval: fewer are hitches, or the price of the
+/// frame rate.
+const LATES: usize = 3;
+/// Late frames among the last [`RECENT`] with which the interval still falls.
+const FALL_LATES: usize = 2;
 /// Late frames among the last [`RECENT`] that say the chain does not keep the interval at all.
-const STARVED: usize = 5;
+const STARVED: usize = 10;
+/// The last frames whose times between them say what such a chain does keep.
+const STARVED_GAPS: usize = 10;
 /// How far over what a starved chain keeps the interval is put, in thousandths.
-const OVER_MILLI: u32 = 30;
+const OVER_MILLI: u32 = 10;
+/// A frame late by more than this share of the interval, in thousandths, is a spike: one with none in this many
+/// frames before it is not counted late, and neither raises the interval nor holds up its fall. More of them are
+/// the scene's.
+const SPIKE_MILLI: u32 = 500;
+const SPIKE_APART: u32 = 45;
 /// The last frame times [`usual_time`] looks at, and which of them in order is the usual time's (the 6th
 /// shortest of 24).
 const WINDOW: usize = 24;
@@ -152,30 +173,37 @@ const USUAL: usize = 5;
 /// and with which it falls at the middle rate.
 const FAR: usize = 2;
 const NEAR: usize = 5;
-/// What the interval falls by at a frame with none of the last ten late, in millionths: fast (45 ms to 25 in
-/// 59 frames), less fast where the chain fell behind lately (in 147 frames), at the middle rate, and slowly
-/// (against the margin a pair of late frames costs: a pair in some 70 frames where nothing else stops it).
+/// What the interval falls by at a frame with no more than [`FALL_LATES`] of the last ones late, in
+/// millionths: fast (45 ms to 25 in 59 frames), less fast where the chain fell behind lately (in 147 frames), at
+/// the middle rate, and slowly (against the margin that late frames cost).
 const FAST: u32 = 10_000;
 const FAR_PARTS: u32 = 4_000;
 const NEAR_PARTS: u32 = 1_200;
-const SLOW: u32 = 300;
+const SLOW: u32 = 500;
+/// The middle and the slow rate grow by themselves once more every so many frames since a late one, up to
+/// [`FAR_PARTS`]: the longer none is late, the further off the scene's least interval may be.
+const QUICKEN: u32 = 15;
 /// How far over the interval the chain is found to make its frames in ([`chain_keeps`]) for the interval to go
 /// there, in thousandths, with none of the last frames late and with one: under that the frames' swing is as
 /// likely, and late frames tell. (At a hundredth and at 4 hundredths, three rises in four in two walks through
 /// a town were of this kind, with 1 frame in 100 and 1.6 late: they kept the interval longer than late frames
 /// asked for.)
-const BEHIND_MILLI: u32 = 80;
-const BEHIND_LATE_MILLI: u32 = 30;
+const BEHIND_MILLI: u32 = 150;
+const BEHIND_LATE_MILLI: u32 = 100;
 /// The most the interval rises at once from the times frames were made in, in thousandths.
-const BEHIND_MOST_MILLI: u32 = 50;
+const BEHIND_MOST_MILLI: u32 = 30;
 /// Frames after a rise before the interval falls fast again: doubled, up to the most, each time the chain
 /// falls behind about where it last did (or from under it: a fast fall goes some way under).
-const REST: u32 = 90;
-const REST_MOST: u32 = 180;
+const REST: u32 = 45;
+const REST_MOST: u32 = 90;
 /// The usual time this far under what it was when the interval last rose (in thousandths): another scene.
 /// (At a tenth, a walk through a town with the view turning, the usual time between 15 and 20 ms, had the fast
 /// fall freed every few seconds and 4 frames in 100 late for 2.)
 const LIGHTER_MILLI: u32 = 250;
+/// The time a much quicker scene is told by ([`let_go`]): of the frames before, the one after the shortest
+/// of this many. (Not their lower quartile: near what the chain keeps, few frames are ready for the submit
+/// thread, and the others' times are the chain's. A scene getting lighter was then taken for a menu.)
+const READY_IN: usize = 10;
 /// Frames in a row after their usual time whose times of coming say what the chain keeps ([`chain_keeps`]).
 /// (The first ones of such a run are the slow frames that started it: from three of them a chain whose frames
 /// swing by a fifth was taken to keep a tenth more than it does.)
@@ -232,6 +260,11 @@ fn fall(now: u32, parts: u32) -> u32 {
     (f64::from(now) * (1.0 - f64::from(parts) / 1e6)) as u32
 }
 
+/// The rate of a fall, `parts` in a million, after `quiet` frames with none late ([`QUICKEN`]).
+fn even_quickened(parts: u32, quiet: u32) -> u32 {
+    parts.saturating_mul(1 + quiet / QUICKEN).min(FAR_PARTS)
+}
+
 /// The usual time of the last [`WINDOW`] frame times `natural` (oldest first; none while there are
 /// fewer): their 6th shortest, the submit thread's own work on a frame that was ready for it. A chain with
 /// slack has its frames ready, and they come at the usual time whatever the interval; one near what it keeps
@@ -258,7 +291,7 @@ fn after_usual(natural: &[u32], usual: u32) -> (usize, bool) {
 }
 
 /// Whether held frames are let go at once: the last [`QUICK_FRAMES`] of the frame times `natural` (oldest
-/// first) each took under half the usual time of those before them (their lower quartile: the frames the
+/// first) each took under half the usual time of those before them (their lower tenth: the frames the
 /// chain had ready; ones it had not come later, and the chain's catching up after them is no lighter scene).
 /// Held frames' own times do not otherwise say what the scene keeps, but frames that light are another
 /// scene's (a menu or the map over the world).
@@ -270,7 +303,7 @@ fn let_go(natural: &[u32]) -> bool {
     let mut sorted = before.to_vec();
     sorted.sort_unstable();
     let slowest = last.iter().copied().max().unwrap_or(0);
-    f64::from(slowest) < f64::from(sorted[sorted.len() / 4]) * 0.5
+    f64::from(slowest) < f64::from(sorted[sorted.len() / READY_IN]) * 0.5
 }
 
 /// Whether the interval `interval_us` holds frames while the title's own is `title_us`: only when it is
@@ -356,6 +389,9 @@ struct Pacer {
     /// Late frames since the interval last rose (or since none of the last frames was late), and frames since it rose.
     lates: u32,
     since_rise: u32,
+    /// Frames since the last one that counted as late, and since the last spike.
+    quiet: u32,
+    since_spike: u32,
     /// The scene's least interval as far as is known, a margin under where the interval last rose to (0: not
     /// known), and the frames after a rise before the interval falls fast again.
     known_us: u32,
@@ -383,6 +419,8 @@ impl Pacer {
         since_look: 0,
         lates: 0,
         since_rise: u32::MAX,
+        quiet: 0,
+        since_spike: u32::MAX,
         known_us: 0,
         usual_us: 0,
         edge_usual_us: 0,
@@ -415,6 +453,7 @@ impl Pacer {
             self.natural.clear();
             self.recent.clear();
             self.lates = 0;
+            self.quiet = 0;
             self.since_rise = u32::MAX;
             self.known_us = 0;
             self.usual_us = 0;
@@ -425,8 +464,9 @@ impl Pacer {
         }
     }
 
-    /// Holding, a frame came, late or not: the interval follows. False when holding stopped.
-    fn held(&mut self, late: bool, title_us: u32) -> bool {
+    /// Holding, a frame came, `late_us` after its time (0: before it): the interval follows. False when holding
+    /// stopped.
+    fn held(&mut self, late_us: u64, title_us: u32) -> bool {
         if let_go(self.natural.make_contiguous()) {
             let keep = self.natural.len() - QUICK_FRAMES;
             self.natural.drain(..keep);
@@ -435,6 +475,14 @@ impl Pacer {
             self.stop();
             return false;
         }
+        self.since_spike = self.since_spike.saturating_add(1);
+        let spike = late_us * 1_000 > u64::from(self.interval_us) * u64::from(SPIKE_MILLI);
+        let alone = spike && self.since_spike > SPIKE_APART;
+        if spike {
+            self.since_spike = 0;
+        }
+        let late = late_us > LATE_US && !alone;
+        self.quiet = if late { 0 } else { self.quiet.saturating_add(1) };
         if self.recent.len() == RECENT {
             self.recent.pop_front();
         }
@@ -455,7 +503,7 @@ impl Pacer {
         let keeps = (self.run >= RUN && self.between.len() == RUN as usize).then(|| chain_keeps(&self.between.make_contiguous()[1..])).flatten();
         let behind = if lates > 0 { BEHIND_LATE_MILLI } else { BEHIND_MILLI };
         if let Some(keeps) = keeps.filter(|&us| f64::from(us) > f64::from(self.interval_us) * (1.0 + f64::from(behind) / 1000.0)) {
-            // (No more than a twentieth at once: the frames that start such a run are slow ones, and a chain whose
+            // (No more than three hundredths at once: the frames that start such a run are slow ones, and a chain whose
             // frames swing by a fifth was taken to keep a sixth more than it does. One that does keep more has
             // its frames late next, and that is answered in full.)
             let most = (f64::from(self.interval_us) * (1.0 + f64::from(BEHIND_MOST_MILLI) / 1000.0)) as u32;
@@ -465,25 +513,27 @@ impl Pacer {
         }
         if late {
             self.lates += 1;
-            // One late frame is a hitch; two since the interval last rose, both among the last ten, are the scene.
+            // Three since the interval last rose, all among the last twenty, are the scene; fewer are put up with.
             if lates < LATES || self.lates < LATES as u32 {
                 return true;
             }
             // Half of the last frames late: the chain does not keep the interval at all, and the time between the
             // frames is what it does keep (the late ones went as they came): the 4th shortest of ten, as hitches
             // and the slow frames that made the others late are among them.
-            let starved = (lates >= STARVED && self.gaps.len() >= RECENT).then(|| {
-                let mut last: Vec<u32> = self.gaps.iter().rev().take(RECENT).copied().collect();
+            let starved = (lates >= STARVED && self.gaps.len() >= STARVED_GAPS).then(|| {
+                let mut last: Vec<u32> = self.gaps.iter().rev().take(STARVED_GAPS).copied().collect();
                 last.sort_unstable();
                 last[3]
             });
             self.rose(rise(self.interval_us, starved));
             return true;
         }
-        if lates > 0 {
+        if lates > FALL_LATES {
             return true;
         }
-        self.lates = 0;
+        if lates == 0 {
+            self.lates = 0;
+        }
         let Some(usual) = usual else { return true };
         if f64::from(usual) < f64::from(self.edge_usual_us) * (1.0 - f64::from(LIGHTER_MILLI) / 1000.0) {
             // The submit thread has clearly less to do for a frame than when the interval rose: another scene,
@@ -503,10 +553,10 @@ impl Pacer {
             FAR_PARTS
         } else if afters <= NEAR {
             self.stats.fell += 1;
-            NEAR_PARTS
+            even_quickened(NEAR_PARTS, self.quiet)
         } else {
             self.stats.fell += 1;
-            SLOW
+            even_quickened(SLOW, self.quiet)
         };
         self.interval_us = fall(self.interval_us, parts);
         if !holds(self.interval_us, title_us) {
@@ -630,8 +680,7 @@ impl Pacer {
             // Holding starts with the next frame: this one was not measured against the interval.
             return None;
         } else if !hitch {
-            let late = due(since, e.interval_us).1 > LATE_US;
-            if !e.held(late, title_us) {
+            if !e.held(due(since, e.interval_us).1, title_us) {
                 return None;
             }
         }
@@ -700,9 +749,9 @@ mod tests {
     #[test]
     fn holding_starts_only_where_the_titles_own_wait_does_not_pace() {
         // An unpaced chain at the title's 16.7 ms: late frames and the queued ones behind them, mean 31 ms.
-        // Held at the mean and 8 %, not at the 45 ms of its slow end.
+        // Held at the mean and 3 %, not at the 45 ms of its slow end.
         let swing: Vec<u32> = (0..30).map(|i| [45_000, 17_000, 31_000][i % 3]).collect();
-        assert_eq!(engage(&swing, 16_667), Some(33_480));
+        assert_eq!(engage(&swing, 16_667), Some(31_930));
         // A menu at 60 and a cutscene at 30: the title's own wait paces them.
         assert_eq!(engage(&[16_700; 30], 16_667), None);
         assert_eq!(engage(&[33_400; 30], 33_333), None);
@@ -713,7 +762,7 @@ mod tests {
         // Mostly slow frames with a few very slow ones: no more than a fifth over the median.
         let mut uneven = vec![30_000; 24];
         uneven.extend([200_000; 6]);
-        assert_eq!(engage(&uneven, 16_667), Some(38_880));
+        assert_eq!(engage(&uneven, 16_667), Some(37_080));
         // Never slower than 20 frames a second; nothing from no frames.
         assert_eq!(engage(&[90_000; 30], 16_667), Some(50_000));
         assert_eq!(engage(&[], 16_667), None);
@@ -724,13 +773,16 @@ mod tests {
         // Late frames: the margin over the interval.
         assert_eq!(rise(32_000, None), 32_640);
         // Half the frames late (the scene got heavier): a little over what the chain keeps, if that is more.
-        assert_eq!(rise(32_000, Some(40_000)), 41_200);
+        assert_eq!(rise(32_000, Some(40_000)), 40_400);
         assert_eq!(rise(32_000, Some(29_000)), 32_640);
         assert_eq!(rise(49_500, Some(60_000)), 50_000);
         // A frame on time: down a hundredth where the scene is far lighter, less where it is not.
         assert_eq!(fall(32_000, FAST), 31_680);
         assert_eq!(fall(32_000, NEAR_PARTS), 31_961);
-        assert_eq!(fall(32_000, SLOW), 31_990);
+        assert_eq!(fall(32_000, SLOW), 31_984);
+        // The lesser rates grow while no frame is late, up to the one after a rise.
+        assert_eq!([0, 14, 15, 45].map(|quiet| even_quickened(SLOW, quiet)), [500, 500, 1_000, 2_000]);
+        assert_eq!([0, 15, 1_000].map(|quiet| even_quickened(NEAR_PARTS, quiet)), [1_200, 2_400, 4_000]);
         // 45 ms to 25 in two seconds of frames.
         assert!((0..59).fold(45_000, |us, _| fall(us, FAST)) < 25_000);
     }
@@ -795,6 +847,14 @@ mod tests {
         // The world's own swing (13 to 45 ms about a median of 25) is not that.
         let swing: Vec<u32> = (0..90).map(|i| [25_000, 13_000, 45_000, 26_000, 24_000][i % 5]).collect();
         assert!(!let_go(&swing));
+        // Near what the chain keeps most frames come as it makes them, and a lighter scene's as the submit thread
+        // works: no menu. A menu's after that are.
+        let mut near = vec![36_000; 66];
+        near.extend([16_000; 12]);
+        near.extend([13_000; 12]);
+        assert!(!let_go(&near));
+        near.extend([2_500; 12]);
+        assert!(let_go(&near[12..]));
     }
 
     /// The one test that turns the pacer on: the others work on states of their own.
@@ -819,14 +879,14 @@ mod tests {
         assert!(asked());
         assert_eq!(status(), "Idle: the game is keeping a steady rate on its own.");
         let mut now = Instant::now();
-        // Measured unheld first, then held: 8 % over the 31 ms the frames take.
+        // Measured unheld first, then held: 3 % over the 31 ms the frames take.
         assert_eq!(frames(&mut now, 20), None);
-        assert_eq!(frames(&mut now, 20), Some(Duration::from_micros(2_480)));
-        assert_eq!(state().interval_us, 33_480);
-        assert!(status().starts_with("Active: frames evenly spaced at 33.5 ms ("), "{}", status());
+        assert_eq!(frames(&mut now, 20), Some(Duration::from_micros(930)));
+        assert_eq!(state().interval_us, 31_930);
+        assert!(status().starts_with("Active: frames evenly spaced at 31.9 ms ("), "{}", status());
         // Asked for again: nothing learnt is dropped.
         ask(true);
-        assert_eq!(state().interval_us, 33_480);
+        assert_eq!(state().interval_us, 31_930);
 
         // Off, with a frame held at that moment: no frame after it is asked about, and nothing is left.
         now += Duration::from_millis(31);
@@ -857,6 +917,8 @@ mod tests {
     /// thread's slack. Times in microseconds from `start`.
     struct Chain {
         start: Instant,
+        /// The frames go as without the pacing.
+        unheld: bool,
         /// When the frame now made was handed on, when the submit thread took the last one, when that went.
         handed: f64,
         took: f64,
@@ -870,7 +932,7 @@ mod tests {
 
     impl Chain {
         fn new() -> Chain {
-            Chain { start: Instant::now(), handed: 0.0, took: 0.0, went: 0.0, seed: 0x2545_F491_4F6C_DD1D, gaps: Vec::new(), intervals: Vec::new(), lates: Vec::new() }
+            Chain { start: Instant::now(), unheld: false, handed: 0.0, took: 0.0, went: 0.0, seed: 0x2545_F491_4F6C_DD1D, gaps: Vec::new(), intervals: Vec::new(), lates: Vec::new() }
         }
 
         /// A number from -1 to 1, the same ones every run.
@@ -885,7 +947,7 @@ mod tests {
             self.handed = self.took + make;
             self.took = self.went.max(self.handed);
             let came = self.took + own;
-            let held = e.arrived(at(came), 16_667);
+            let held = if self.unheld { None } else { e.arrived(at(came), 16_667) };
             let interval = if held.is_some() { e.interval_us } else { 0 };
             let goes = match held {
                 Some(held) => came + held.as_micros() as f64,
@@ -927,10 +989,10 @@ mod tests {
     fn the_pacer_finds_the_interval_a_scene_keeps_and_follows_it() {
         let mut c = Chain::new();
         let mut e = Pacer::NEW;
-        // Holding starts within 45 frames, at 8 % over the mean.
+        // Holding starts within 45 frames, at 3 % over the mean.
         c.scene(&mut e, 45, 31_000.0, 0.05, 16_800.0, 0, 0.0);
         assert_eq!(c.intervals[28], 0);
-        assert!((32_500..=34_500).contains(&e.interval_us), "{}", e.interval_us);
+        assert!((31_000..=33_000).contains(&e.interval_us), "{}", e.interval_us);
         // It comes to what the scene keeps and stays about it: the frames go at the chain's own rate.
         c.scene(&mut e, 1_500, 31_000.0, 0.05, 16_800.0, 0, 0.0);
         assert!(c.intervals[600..].iter().all(|&us| (26_000..=31_000 * 110 / 100).contains(&us)), "{:?}", c.intervals[600..].iter().max());
@@ -978,9 +1040,8 @@ mod tests {
     #[test]
     fn a_steady_scene_is_held_evenly_at_the_rate_it_keeps() {
         // Unheld, this chain's frames are 10 ms apart from one time between them to the next (95th percentile);
-        // held, under 2 ms where the chain's frames swing little and under 4 where more, at no more than 5 %
-        // under the rate the chain keeps, with few late frames (most where the submit thread's own work leaves
-        // little slack: 16 ms of 22, a frame in ten late at the rate the chain keeps).
+        // held, under 3 ms where the chain's frames swing little and under 4 where more, at no more than 5 %
+        // under the rate the chain keeps, with one late frame in six at most.
         for (keeps, swing, own) in SCENES {
             let mut c = Chain::new();
             let mut e = Pacer::NEW;
@@ -988,9 +1049,8 @@ mod tests {
             let (mean, step) = c.last(1_200);
             let lates = c.lates[1_200..].iter().filter(|&&late| late).count();
             assert!(mean < keeps * 1.05, "{keeps} {swing} {own}: mean {mean}");
-            // (A chain whose frames swing more, or one with little slack to take the swing, has frames late at
-            // the rate it keeps: more of them, still far more even than unheld.)
-            let (even, few) = if swing <= 0.05 { (2_000.0, 5) } else { (4_000.0, 10) };
+            // (Late frames are the price of the rate the chain keeps: they are late by little.)
+            let (even, few) = if swing <= 0.05 { (3_000.0, 17) } else { (4_000.0, 15) };
             assert!(step < even, "{keeps} {swing} {own}: step {step}");
             assert!(lates <= 1_200 * few / 100, "{keeps} {swing} {own}: {lates} late");
         }
@@ -1029,5 +1089,94 @@ mod tests {
                 assert!(after < rate * 1.03, "{keeps} {swing} {own}: {rate}, {after} after");
             }
         }
+    }
+
+    /// A busy scene shaped by a session's lines (the frames' own time median 19 ms and 90th percentile 29): the
+    /// chain makes a frame in 27 ms, give or take up to a third, drifting by some hundredths over seconds, one in
+    /// twelve up to 26 ms longer. With `level`, the scene is another every 200 frames, up to that share lighter
+    /// or heavier, and has a hitch of 120 ms every 500. Returns the mean time a frame was made in.
+    fn busy(c: &mut Chain, e: &mut Pacer, frames: usize, level: f64) -> f64 {
+        let (mut drift, mut now, mut made) = (0.0, 0.0, 0.0);
+        for i in 0..frames {
+            drift = drift * 0.995 + 0.012 * c.noise();
+            if i % 200 == 0 {
+                now = level * c.noise();
+            }
+            let slow = if c.noise() > 1.0 - 2.0 / 12.0 { 13_000.0 * (1.0 + c.noise()) } else { 0.0 };
+            let hitch = if level != 0.0 && i % 500 == 499 { 120_000.0 } else { 0.0 };
+            let make = 27_000.0 * (1.0 + now) * (1.0 + drift + 0.18 * (c.noise() + c.noise())) + slow + hitch;
+            let own = 17_000.0 * (1.0 + 0.15 * c.noise()) * (1.0 + now);
+            made += make;
+            c.frame(e, make, own);
+        }
+        made / frames as f64
+    }
+
+    /// Steady: 28.6 ms a frame unheld, changing by 18.8 ms (95th percentile); held 29.8, 8.9, 12 frames in 100
+    /// late. Changing: 28.7 and 19.7; held 30.1, 9.5 and 13. (The stricter rules the module's text tells of held
+    /// the two at 30.9 and 5.2, and 31.3 and 6.0, with 6 and 7 in 100 late.)
+    #[test]
+    fn a_busy_scene_is_held_near_the_rate_it_keeps_and_far_more_evenly() {
+        for level in [0.0, 0.2] {
+            let [unheld, held] = [true, false].map(|unheld| {
+                let mut c = Chain { unheld, ..Chain::new() };
+                let mut e = Pacer::NEW;
+                let keeps = busy(&mut c, &mut e, 24_000, level);
+                let (mean, step) = c.last(23_000);
+                let lates = c.lates[1_000..].iter().filter(|&&late| late).count() as f64 / 230.0;
+                // How far the interval wanders within 150 frames (about 5 seconds), on average.
+                let wander = c.intervals[1_000..].chunks(150).map(|w| f64::from(w.iter().max().unwrap() - w.iter().min().unwrap())).sum::<f64>() / 154.0;
+                println!("level {level}, unheld {unheld}: made in {keeps:.0}, a frame {mean:.0}, step p95 {step:.0}, {lates:.1} % late, wander {wander:.0}");
+                (mean, step, lates, wander)
+            });
+            assert!(held.0 < unheld.0 * 1.06, "{} of {}", held.0, unheld.0);
+            assert!(held.1 < unheld.1 * 0.55, "{} of {}", held.1, unheld.1);
+            assert!(held.2 < 14.0, "{}", held.2);
+            // The interval does not go up and down by itself: a tenth where the scene is steady.
+            assert!(held.3 < if level == 0.0 { 3_500.0 } else { 5_500.0 }, "{}", held.3);
+        }
+    }
+
+    #[test]
+    fn the_interval_comes_down_within_seconds_of_a_heavy_scene() {
+        for (to, own) in [(22_000.0, 11_500.0), (22_000.0, 16_000.0), (25_000.0, 14_000.0)] {
+            let mut c = Chain::new();
+            let mut e = Pacer::NEW;
+            c.scene(&mut e, 900, 38_000.0, 0.2, 17_000.0, 0, 0.0);
+            c.scene(&mut e, 600, to, 0.2, own, 0, 0.0);
+            let down = c.intervals[900..].iter().position(|&us| f64::from(us) < to * 1.08).unwrap();
+            assert!(down < 75, "{to} {own}: {down}");
+            // It stays there, held all the way.
+            assert!(c.last(300).0 < to * 1.08, "{to} {own}: {}", c.last(300).0);
+            assert!(c.intervals[900..].iter().all(|&us| us != 0), "{to} {own}");
+        }
+    }
+
+    #[test]
+    fn one_spike_does_not_hold_the_interval_up() {
+        // The spike alone: no late frame is counted, and the interval does not rise.
+        let mut e = Pacer { interval_us: 24_000, since_spike: 200, natural: vec![13_000; 60].into(), ..Pacer::NEW };
+        assert!(e.held(139_000, 16_667));
+        assert!(e.interval_us < 24_000 && e.quiet == 1 && e.recent.iter().all(|&late| !late));
+        // Another soon after it is the scene's.
+        assert!(e.held(40_000, 16_667));
+        assert_eq!((e.quiet, e.recent.iter().filter(|&&late| late).count()), (0, 1));
+        // In a scene, 163 ms and two slow frames after it, thirty times: two seconds after it the interval is where
+        // it was.
+        let mut c = Chain::new();
+        let mut e = Pacer::NEW;
+        c.scene(&mut e, 900, 24_000.0, 0.2, 13_000.0, 0, 0.0);
+        let (mut before, mut after) = (0.0, 0.0);
+        let mean = |us: &[u32]| us.iter().map(|&us| f64::from(us)).sum::<f64>() / us.len() as f64;
+        for _ in 0..30 {
+            before += mean(&c.intervals[c.intervals.len() - 40..]);
+            for make in [163_000.0, 34_000.0, 34_000.0] {
+                c.frame(&mut e, make, 13_000.0);
+            }
+            c.scene(&mut e, 80, 24_000.0, 0.2, 13_000.0, 0, 0.0);
+            after += mean(&c.intervals[c.intervals.len() - 10..]);
+            c.scene(&mut e, 200, 24_000.0, 0.2, 13_000.0, 0, 0.0);
+        }
+        assert!(after < before * 1.03, "{before} {after}");
     }
 }
