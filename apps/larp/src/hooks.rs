@@ -591,6 +591,11 @@ fn backbuffer_budget(
         if enlarged && ready {
             larp_hle::dlss::render_pools_ready(w, h);
         }
+        // LARP_UW_MAP=plane (after skuza-oss/vodka PR #1794 by DavidAlexIlie): the UI plane
+        // at the size the UI is laid out at, only once the block patched
+        // above has room for it (`ui` is in that budget), and only for a
+        // scaled UI, whose stubs hold the pause map to that size.
+        ui.filter(|&size| ready && size != (w, h) && larp_ultrawide::map_plane(size))
     });
 }
 

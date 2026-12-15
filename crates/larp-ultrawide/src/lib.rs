@@ -114,9 +114,71 @@ pub fn ui_size(res: (u32, u32)) -> (u32, u32) {
     patches::ui_size(&o).unwrap_or(res)
 }
 
+/// The pause map switch `LARP_UW_MAP` as text: `plane` is on; unset, empty,
+/// `0` and `off` are off. None for anything else.
+fn parse_map_switch(text: &str) -> Option<bool> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "" | "0" | "off" => Some(false),
+        "plane" => Some(true),
+        _ => None,
+    }
+}
+
+/// Whether this run has `LARP_UW_MAP=plane`, read once (off by default).
+///
+/// Below 4K VODKA turns the title's UI plane on at 3840x2160 and detours its
+/// settings apply, which the pause map stubs read as a fork that forces a
+/// 3840x2160 UI: they size the map's two overlay movies (blips, player,
+/// route) and its camera window 3840x2160, although the UI is laid out at
+/// [`ui_size`] (5160x2160 for 3440x1440), so the markers are drawn stretched.
+/// With the switch the title is asked for a UI plane of the UI size
+/// ([`map_plane`]) and the stubs keep the overlays, camera and cursor in it.
+/// It generalises skuza-oss/vodka PR #1794 by DavidAlexIlie (2560x1080 with
+/// a 5120x2160 UI) to whatever the UI size is.
+pub fn map_keeps_ui_size() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let text = std::env::var("LARP_UW_MAP").unwrap_or_default();
+        parse_map_switch(&text).unwrap_or_else(|| {
+            eprintln!(
+                "uw: LARP_UW_MAP is off or plane, not {:?}; off",
+                text.trim()
+            );
+            false
+        })
+    })
+}
+
+/// Whether to ask the title for a UI plane of `ui` (the size the UI is laid
+/// out at) in place of 3840x2160, for `LARP_UW_MAP=plane`.
+pub fn map_plane(ui: (u32, u32)) -> bool {
+    wants_map_plane(map_keeps_ui_size(), ui)
+}
+
+/// The title's planes are 2D textures: nothing past 16384.
+fn wants_map_plane(on: bool, (w, h): (u32, u32)) -> bool {
+    on && (1..=16384).contains(&w) && (1..=16384).contains(&h)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{options, patches, resolve_options};
+
+    #[test]
+    fn map_switch_values() {
+        use super::{parse_map_switch, wants_map_plane};
+        assert_eq!(parse_map_switch(""), Some(false));
+        assert_eq!(parse_map_switch(" OFF "), Some(false));
+        assert_eq!(parse_map_switch("0"), Some(false));
+        assert_eq!(parse_map_switch("Plane\n"), Some(true));
+        assert_eq!(parse_map_switch("1"), None);
+        assert_eq!(parse_map_switch("viewport"), None);
+        assert_eq!(super::ui_size((3440, 1440)), (5160, 2160));
+        assert!(wants_map_plane(true, (5160, 2160)));
+        assert!(!wants_map_plane(false, (5160, 2160)));
+        assert!(!wants_map_plane(true, (0, 2160)));
+        assert!(!wants_map_plane(true, (20000, 2160)));
+    }
 
     #[test]
     fn toggle_path_is_hosted_while_preserving_ini_options() {

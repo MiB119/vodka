@@ -948,11 +948,15 @@ struct RunOutput {
     /// Whether that is the listed size put in place of one the title does
     /// not list ([`settle_output`]): kept so at every apply.
     fell_back: bool,
+    /// The UI plane size [`ON_OUTPUT`] asked for at the first apply, in
+    /// place of 3840x2160 (`LARP_UW_MAP=plane`; None: as ever).
+    ui_plane: Option<(u32, u32)>,
 }
 
 static RUN_OUTPUT: std::sync::Mutex<RunOutput> = std::sync::Mutex::new(RunOutput {
     size: (0, 0),
     fell_back: false,
+    ui_plane: None,
 });
 
 /// The run's output size in `block` (its width and height at `at`): read at
@@ -1000,14 +1004,31 @@ unsafe fn settle_output(
 
 /// Called once with the run's output size at the first settings apply,
 /// before the title makes its back buffers ([`on_output`]).
-static ON_OUTPUT: std::sync::OnceLock<Box<dyn Fn(u32, u32) + Send + Sync>> = std::sync::OnceLock::new();
+static ON_OUTPUT: std::sync::OnceLock<Box<OutputCallback>> = std::sync::OnceLock::new();
+type OutputCallback = dyn Fn(u32, u32) -> Option<(u32, u32)> + Send + Sync;
+
+/// The UI plane's on flag and size to write for a run whose output is
+/// `run` and whose first apply was answered with `asked` ([`on_output`]):
+/// None leaves the block alone. A size asked for turns the plane on at it,
+/// whatever the output (after skuza-oss/vodka PR #1794 by DavidAlexIlie);
+/// otherwise the plane is off at 4K and 3840x2160 below.
+fn ui_plane_for(run: (u32, u32), asked: Option<(u32, u32)>) -> Option<(bool, (u32, u32))> {
+    match (run, asked) {
+        ((0, _) | (_, 0), _) => None,
+        (_, Some(size)) => Some((true, size)),
+        ((3840, 2160), None) => Some((false, (0, 0))),
+        (_, None) => Some((true, (3840, 2160))),
+    }
+}
 
 /// `f` is called once with the run's output size, at the title's first
 /// settings apply: the size whichever way it was chosen (the environment,
 /// or the title's own saved one), for what must be sized from it
 /// before the title makes its back buffers (`apps/larp` hooks'
-/// `backbuffer_budget`).
-pub fn on_output(f: impl Fn(u32, u32) + Send + Sync + 'static) {
+/// `backbuffer_budget`). It answers with the size the UI plane is to be
+/// asked for, when that is not the usual 3840x2160: a size its budget made
+/// room for ([`ui_plane_for`]).
+pub fn on_output(f: impl Fn(u32, u32) -> Option<(u32, u32)> + Send + Sync + 'static) {
     let _ = ON_OUTPUT.set(Box::new(f));
 }
 
@@ -1066,7 +1087,7 @@ unsafe fn ui_layout(block: *mut u8, first: bool) {
     // SAFETY: inside the block (the table), by the caller.
     unsafe {
         settle_output(block, (width_at, height_at), first, &mut guard, any_size);
-        let run = &guard.size;
+        let run = guard.size;
         if first {
             println!(
                 "ui layout      output {}x{}; the title's UI plane as it came: on {}, {}x{}",
@@ -1076,17 +1097,19 @@ unsafe fn ui_layout(block: *mut u8, first: bool) {
                 read(block, 0x63C, Kind::U32),
                 read(block, 0x640, Kind::U32)
             );
-            if let Some(f) = ON_OUTPUT.get() {
-                f(run.0, run.1);
+            // The run's, like its size: the title makes its back buffers once.
+            guard.ui_plane = ON_OUTPUT.get().and_then(|f| f(run.0, run.1));
+            if let Some((w, h)) = guard.ui_plane {
+                println!("ui layout      UI plane asked for at {w}x{h}, the UI size (LARP_UW_MAP=plane)");
             }
         }
-        match *run {
-            (0, _) | (_, 0) => {}
-            (3840, 2160) => write(block, 0x638, Kind::Bool, 0.0),
-            _ => {
+        match ui_plane_for(run, guard.ui_plane) {
+            None => {}
+            Some((false, _)) => write(block, 0x638, Kind::Bool, 0.0),
+            Some((true, (w, h))) => {
                 write(block, 0x638, Kind::Bool, 1.0);
-                write(block, 0x63C, Kind::U32, 3840.0);
-                write(block, 0x640, Kind::U32, 2160.0);
+                write(block, 0x63C, Kind::U32, f64::from(w));
+                write(block, 0x640, Kind::U32, f64::from(h));
             }
         }
     }
@@ -1382,6 +1405,17 @@ mod tests {
     }
 
     #[test]
+    fn the_ui_plane_is_4k_below_4k_unless_a_size_was_asked_for() {
+        assert_eq!(ui_plane_for((0, 1440), None), None);
+        assert_eq!(ui_plane_for((3440, 0), Some((5160, 2160))), None);
+        assert_eq!(ui_plane_for((3840, 2160), None), Some((false, (0, 0))));
+        assert_eq!(ui_plane_for((3440, 1440), None), Some((true, (3840, 2160))));
+        assert_eq!(ui_plane_for((1920, 1080), None), Some((true, (3840, 2160))));
+        assert_eq!(ui_plane_for((3440, 1440), Some((5160, 2160))), Some((true, (5160, 2160))));
+        assert_eq!(ui_plane_for((3840, 2160), Some((5120, 2160))), Some((true, (5120, 2160))));
+    }
+
+    #[test]
     fn the_output_settles_once_and_a_fallback_holds_at_later_applies() {
         let (width_at, height_at) = SETTINGS
             .iter()
@@ -1411,6 +1445,7 @@ mod tests {
         let mut run = RunOutput {
             size: (0, 0),
             fell_back: false,
+            ui_plane: None,
         };
         put(b, (2560, 1600));
         unsafe { settle_output(b, (width_at, height_at), true, &mut run, || false) };
@@ -1430,6 +1465,7 @@ mod tests {
         let mut run = RunOutput {
             size: (0, 0),
             fell_back: false,
+            ui_plane: None,
         };
         put(b, (2560, 1600));
         unsafe { settle_output(b, (width_at, height_at), true, &mut run, || true) };
@@ -1442,6 +1478,7 @@ mod tests {
         let mut run = RunOutput {
             size: (0, 0),
             fell_back: false,
+            ui_plane: None,
         };
         put(b, (1920, 1080));
         unsafe {
